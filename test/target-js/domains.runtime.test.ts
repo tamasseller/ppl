@@ -87,6 +87,14 @@ describe("validation (§5.2): ordinary generated code", () =>
         }
     })
 
+    test("one shared type works as a list element and as a field, in either order", () =>
+    {
+        const after = plain(named("T", struct({ l: list(u8), t: u8 })))
+        assert.deepEqual(after.decode(after.encode({ l: [1, 2], t: 9 })), { l: [1, 2], t: 9 })
+        const before = plain(named("T", struct({ t: u8, l: list(u8) })))
+        assert.deepEqual(before.decode(before.encode({ t: 9, l: [1, 2] })), { t: 9, l: [1, 2] })
+    })
+
     test("a list count wider than 32 bits is malformed", () =>
     {
         const { decode } = plain(named("T", struct({ l: list(u8) })))

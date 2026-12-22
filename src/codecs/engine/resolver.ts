@@ -133,10 +133,7 @@ export function createCodecResolver<Ctx>(
     // graph.ts) becomes each procedure's opaque header — its declared
     // `o0` type, per codec-extension.md §2.4/§4.1's `{GENERIC, CODEC}` ABI
     // selector; `validate-handles.ts`'s §7.1/§7.2 checks are why this
-    // exists at all. No `claims` — no `CodecRule` in this codebase needs
-    // a `Procedure` for a node its own multi-node match already absorbed
-    // (see `binary-rules.ts`'s `listOfIntegerEncodeRule`/`delta-leb128.ts`:
-    // nothing ever independently `resolve()`s their absorbed element).
+    // exists at all.
     const adapted: readonly ResolverRule<Procedure, Ctx>[] = rules.map(rule => ({
         pattern: rule.pattern,
         fill: (placeholder, match, node, ctx, resolve) =>

@@ -3,11 +3,9 @@
  * runs on — `codecs`'s `createCodecResolver` and `target-js`'s
  * `createTsResolver` are both thin adapters over it.
  *
- * A rule covers every position its pattern matches, EXCEPT at `pStar`
- * holes (iburg-style nonterminal leaves): there coverage stops and
- * independent matching (re-dispatch to root) happens. Coverage is derived
- * automatically from the (TypeNode, Pattern, Match) witness — no manual
- * claim extraction by the rule author.
+ * A rule handles every position its pattern matches, except at `pStar`
+ * holes (iburg-style nonterminal leaves), which it re-dispatches with
+ * `resolve`.
  *
  * Pure compile-time host machinery. No IR impact.
  */
@@ -17,119 +15,9 @@ import {
     TypeMatch,
     MatchOf,
     matchType,
-    isStarPattern,
-    isAnyOfPattern,
-    isListPattern,
-    isStructPattern,
-    isStructFieldsPattern,
-    isUnionPattern,
-    isUnionFieldsPattern,
-    AnyOfMatch,
-    StructFieldsMatch,
-    StructMatch,
-    UnionMatch,
-    UnionFieldsMatch,
-    ListMatch,
 } from "./matcher"
 import type {SemanticType} from "./metamodel"
 import {kindOf} from "./metamodel"
-
-/**
- * Walk (TypeNode, Pattern, Match) in lockstep. Cover THIS node for
- * non-leaf patterns (except Star and AnyOf, which don't claim the node
- * they sit at), then descend into children — stopping at Star holes.
- *
- * Coverage rule:
- * - Star: boundary. Do NOT cover, do NOT descend. (Re-dispatch happens
- *   via normal iteration, which will reach this node uncovered.)
- * - AnyOf: don't cover the AnyOf position itself (it's a dispatcher, not
- *   a structural node); follow the winning branch into its witness.
- * - Struct/Union/List/StructFields: cover THIS node, descend into each
- *   child via the witness's structural correlation.
- * - Unit/Integer: leaves. No children; nothing to cover below.
- */
-function deriveCoverage(
-    node: TypeNode,
-    pattern: TypePattern,
-    match: TypeMatch,
-    graph: TypeGraph,
-    covered: Set<number>,
-): void
-{
-    // Hole: stop. Don't cover, don't descend.
-    if(isStarPattern(pattern)) return
-
-    // AnyOf: dispatcher; follow the winning branch, don't cover here.
-    if(isAnyOfPattern(pattern))
-    {
-        const am = match as AnyOfMatch
-        const alts = pattern.alternatives()
-        deriveCoverage(node, alts[am.branch] as TypePattern, am.match, graph, covered)
-        return
-    }
-
-    // Structural non-leaf patterns: cover THIS node, then descend.
-    if(isStructFieldsPattern(pattern))
-    {
-        covered.add(node.id)
-        const sm = match as StructFieldsMatch
-        for(const f of sm.fieldMatches)
-        {
-            const childNode = child(node, {field: f.name})
-            if(childNode) deriveCoverage(childNode, pattern.elementPattern, f.match, graph, covered)
-        }
-        return
-    }
-
-    if(isStructPattern(pattern))
-    {
-        covered.add(node.id)
-        const sm = match as StructMatch
-        for(const [name, subPattern] of Object.entries(pattern.fieldPatterns))
-        {
-            const childNode = child(node, {field: name})
-            if(childNode) deriveCoverage(childNode, subPattern as TypePattern, sm.fieldMatches[name].match, graph, covered)
-        }
-        return
-    }
-
-    if(isUnionFieldsPattern(pattern))
-    {
-        covered.add(node.id)
-        const um = match as UnionFieldsMatch
-        for(const v of um.variantMatches)
-        {
-            const childNode = child(node, {variant: v.name})
-            if(childNode) deriveCoverage(childNode, pattern.elementPattern, v.match, graph, covered)
-        }
-        return
-    }
-
-    if(isUnionPattern(pattern))
-    {
-        covered.add(node.id)
-        const um = match as UnionMatch
-        for(const [name, subPattern] of Object.entries(pattern.variantPatterns))
-        {
-            const childNode = child(node, {variant: name})
-            if(childNode) deriveCoverage(childNode, subPattern as TypePattern, um.variantMatches[name].match, graph, covered)
-        }
-        return
-    }
-
-    if(isListPattern(pattern))
-    {
-        covered.add(node.id)
-        const lm = match as ListMatch
-        const childNode = child(node, {element: true})
-        if(childNode) deriveCoverage(childNode, pattern.elementPattern, lm.elementMatch, graph, covered)
-        return
-    }
-
-    // Unit, Integer: leaves. They ARE covered positions (absorbed by the
-    // enclosing rule) — only pStar is a hole. No children to descend into.
-    covered.add(node.id)
-}
 
 /**
  * The resolver's own model: resolution is *lazy*, starting from a root and
@@ -138,13 +26,6 @@ function deriveCoverage(
  * `TSTypeDecl`+`Accessor` (target-js) actually need, since a struct's own
  * decl text has to inline a field's `ref` *while being built*, and a
  * self-referential type needs reserve-before-recurse cycle safety.
- *
- * `deriveCoverage` (above) is what lets a rule structurally absorb more
- * than one `TypeNode` in a single match — a concrete sub-pattern deeper
- * than a `pStar()` hole, e.g. `pList(pInteger(...))` witnessing both the
- * list and its element in one `matchType` call — under a guarantee an
- * absorbed position is never independently re-matched against the full
- * rule list from scratch.
  */
 
 /**
@@ -159,21 +40,11 @@ function deriveCoverage(
  * `defineProc` already enforce for `Procedure`, and `TSTypeDecl.access`'s
  * own non-recursive-by-construction ordering for target-js).
  *
- * `fill` may optionally return `claims`: capabilities for other nodes
- * this same match's own pattern structurally absorbed (per
- * `deriveCoverage`), keyed by that child's raw (possibly-thunk)
- * `SemanticType` — the same identity convention `resolve`'s own `resolve
- * (childType, ctx)` callback uses. Absorbed nodes with no claims entry are
- * fine as long as nothing ever independently `resolve()`s them; if
- * something does, that's a loud, immediate error (see `createResolver`),
- * not a silent re-match against the full rule list.
- *
- * Ordering invariant this relies on: an absorbing rule's own top node must
- * always be reached via normal navigation from `root` before anything
- * could independently `resolve()` one of its absorbed children. True of
- * every rule in this codebase today (an absorbing list is always
- * reachable via some enclosing struct field's own declaration) — not
- * itself checked or enforced by this primitive.
+ * `fill` may optionally return `claims`: capabilities for other nodes this
+ * same match's own pattern reached, keyed by that child's raw
+ * (possibly-thunk) `SemanticType` — the same identity convention `resolve`'s
+ * own `resolve(childType, ctx)` callback uses. Without an entry, a child
+ * resolved elsewhere is matched against the rule list like any other type.
  */
 export interface ResolverRule<C, Ctx = void>
 {
@@ -220,7 +91,7 @@ export function resolverRule<P extends TypePattern, C, Ctx = void>(
  * The `TypeGraph` is built once, lazily, from whichever type `resolve` is
  * first called with (always the root in practice).
  *
- * A claimed/absorbed child (see `ResolverRule.fill`'s own doc comment) is
+ * A claimed child (see `ResolverRule.fill`'s own doc comment) is
  * understood to exist at the *same* `ctx` as the parent match that
  * claimed it — there's no other sensible default, since the claiming
  * rule never itself calls `resolve()` (with a chosen `ctx`) for that
@@ -255,7 +126,6 @@ export function createResolver<C, Ctx = void>(
     // through such a thunk more than once.
     let graph: TypeGraph | undefined = existingGraph
     const cache = new Map<string, C>()
-    const coveredIds = new Set<string>()
 
     function resolve(type: SemanticType, ctx: Ctx): C
     {
@@ -269,12 +139,6 @@ export function createResolver<C, Ctx = void>(
         const cached = cache.get(key)
         if(cached !== undefined) return cached
 
-        // Lazy check: only fires if something actually tries to
-        // independently resolve a position an enclosing rule's own match
-        // already absorbed without claiming it — see ResolverRule.fill.
-        if(coveredIds.has(key))
-            throw new Error(`resolver: node ${key} was absorbed into an enclosing rule's own multi-node match, but that rule's fill() supplied no claims() entry for it — either add one, or ensure nothing resolves this position independently`)
-
         let found: { rule: ResolverRule<C, Ctx>; match: TypeMatch } | undefined
         for(const rule of rules)
         {
@@ -287,10 +151,6 @@ export function createResolver<C, Ctx = void>(
         cache.set(key, placeholder) // reserved — before fill() recurses
 
         const result = found.rule.fill(placeholder, found.match, node, ctx, resolve)
-
-        const covered = new Set<number>()
-        deriveCoverage(node, found.rule.pattern, found.match, g, covered)
-        for(const id of covered) coveredIds.add(keyOf(g.nodes.get(id)!, ctx))
 
         if(result?.claims)
         {

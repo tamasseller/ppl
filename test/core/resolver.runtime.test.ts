@@ -2,9 +2,7 @@
  * Runtime tests for Layer 1's *other* primitive: `createResolver` — the
  * on-demand, memoized, cycle-safe resolver `codecs`/`target-js`
  * each adapt (see `projection.ts`'s own header): rule ordering, the
- * reserve-then-fill cycle-safety split, and the `claims`-based guarantee
- * that an absorbed multi-node match never gets silently re-matched from
- * scratch.
+ * reserve-then-fill cycle-safety split, and `claims`.
  *
  * Run via: npm test
  */
@@ -25,13 +23,8 @@ import type {AnyOfMatch} from "../../src/core/matcher"
 interface Cap { text: string }
 const mint = (_node: TypeNode): Cap => ({text: ""})
 
-test("createResolver: an absorbed node with no claims() throws if something independently resolves it", () =>
+test("createResolver: a type matched inside a list still resolves on its own elsewhere, in either order", () =>
 {
-    // `pList(pInteger(...))` witnesses both the list and its integer
-    // element in one match (a concrete sub-pattern, not a `pStar()`
-    // hole) — mirrors binary-rules.ts's own `listOfIntegerEncodeRule`.
-    // Supplies no claims, matching that real rule's own behavior (nothing
-    // there ever independently resolves the absorbed element either).
     const listOfInt = resolverRule(
         pList(pInteger(-Infinity, Infinity)),
         (placeholder: Cap) => { placeholder.text = "list-of-int" },
@@ -39,20 +32,13 @@ test("createResolver: an absorbed node with no claims() throws if something inde
     const genericInt = resolverRule(pInteger(-Infinity, Infinity), (placeholder: Cap) => { placeholder.text = "generic-int" })
     const genericStruct = resolverRule(pStructFields(pStar()), (placeholder: Cap, match, _node, _ctx, resolve) =>
     {
-        // Left-to-right, matching field declaration order — "items"
-        // resolves (and absorbs `sharedInt`) before "count" tries to
-        // resolve that exact same object independently.
         placeholder.text = `struct(${match.fieldMatches.map(f => resolve(f.type, undefined).text).join(",")})`
     })
+    const textOf = (root: SemanticType) => createResolver<Cap, void>([listOfInt, genericStruct, genericInt], mint).resolve(root, undefined).text
 
     const sharedInt = integer(0, 100)
-    const root = struct({items: list(sharedInt), count: sharedInt})
-
-    const {resolve} = createResolver<Cap, void>([listOfInt, genericStruct, genericInt], mint)
-    assert.throws(
-        () => resolve(root, undefined),
-        /node .* was absorbed into an enclosing rule's own multi-node match, but that rule's fill\(\) supplied no claims\(\) entry for it/,
-    )
+    assert.equal(textOf(struct({items: list(sharedInt), count: sharedInt})), "struct(list-of-int,generic-int)")
+    assert.equal(textOf(struct({count: sharedInt, items: list(sharedInt)})), "struct(generic-int,list-of-int)")
 })
 
 test("createResolver: claims() is consulted instead of re-matching an absorbed node from scratch", () =>

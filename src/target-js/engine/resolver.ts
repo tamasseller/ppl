@@ -5,7 +5,7 @@
  * primitive `codecs`'s `createCodecResolver` adapts. The artifact
  * differs (`TSTypeDecl` vs `Procedure`), so the `TsRule`/`tsRule()`/
  * `Accessor` surface lives here; the on-demand, memoized, cycle-safe
- * execution and the `claims`-based absorption guarantee do not.
+ * execution and `claims` do not.
  *
  * `TsRule` splits `refOf` from `produce` for cycle safety. A struct/union
  * ref is name-based and safe to mint before recursing, but an inline rule
@@ -165,14 +165,8 @@ export interface TsRule
      *  `byteListAsUint8ArrayRule`, `pList(pInteger(0,255))`, witnesses
      *  both the list and its byte element in one `matchType` call).
      *  Keyed by that child's raw (possibly-thunk) `SemanticType` — the
-     *  same identity `ResolveFn` uses. Only needed if something might
-     *  ever independently `resolve()` the absorbed position (a different
-     *  pairing of codec rules that makes it its own procedure boundary);
-     *  leaving it unset when nothing does is fine — `createResolver`
-     *  (`core`) only complains if something actually tries. See
-     *  `createTsResolver`'s own header for the guarantee this provides:
-     *  an absorbed node is never independently re-matched against the
-     *  full rule list from scratch. A full `TSTypeDecl`, not a bare
+     *  same identity `ResolveFn` uses. Unset, a child resolved elsewhere is
+     *  matched against the rule list like any other type. A full `TSTypeDecl`, not a bare
      *  `Accessor` — the absorbed node's own `ref`/`deps` matter too, if
      *  it's ever independently addressed (e.g. as a leaf `LOAD_VAL`/
      *  `STORE_VAL` target rather than a `finishList` return, its `ref` is
