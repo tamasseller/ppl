@@ -75,6 +75,25 @@ describe("validation (§5.2): ordinary generated code", () =>
         assert.deepEqual(plain(L).decode(plain(L).encode({ l: [1, 2, 3] })), { l: [1, 2, 3] })
     })
 
+    test("an unbounded list round-trips past every count-prefix boundary, and the field after it survives", () =>
+    {
+        const Item = struct({ a: integer(0, 255) })
+        const L = named("T", struct({ bulk: list(integer(0, 255)), items: list(Item), tail: integer(0, 255) }))
+        const { encode, decode } = plain(L)
+        for(const n of [0, 127, 128, 255, 256, 300, 16384])
+        {
+            const v = { bulk: Array.from({ length: n }, (_, i) => i & 0xFF), items: Array.from({ length: n }, (_, i) => ({ a: i & 0xFF })), tail: 42 }
+            assert.deepEqual(decode(encode(v)), v)
+        }
+    })
+
+    test("a list count wider than 32 bits is malformed", () =>
+    {
+        const { decode } = plain(named("T", struct({ l: list(u8) })))
+        assert.throws(() => decode(Uint8Array.from([0xFF, 0xFF, 0xFF, 0xFF, 0x1F])), /codec trap 0/)
+        assert.throws(() => decode(Uint8Array.from([0x80, 0x80, 0x80, 0x80, 0x80, 0x01])), /codec trap 0/)
+    })
+
     test("list elements are validated on the bulk path", () =>
     {
         const L = named("T", list(integer(0, 9)))

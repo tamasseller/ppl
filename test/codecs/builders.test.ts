@@ -101,6 +101,22 @@ describe("buildCodec — integers, lists, standalone unions", () =>
         assert.deepEqual(roundTrip(listType, []).decoded, [])
     })
 
+    test("an unbounded list's count is LEB128, a bounded one's is as wide as its maxLength", () =>
+    {
+        const ones = (n: number) => Array.from({ length: n }, () => 1)
+        const prefix = (t: ReturnType<typeof list>, n: number) =>
+        {
+            const { buffer, decoded } = roundTrip(t, ones(n))
+            assert.deepEqual(decoded, ones(n))
+            return buffer.slice(0, buffer.length - n)
+        }
+        assert.deepEqual(prefix(list(u8), 127), [0x7F])
+        assert.deepEqual(prefix(list(u8), 128), [0x80, 0x01])
+        assert.deepEqual(prefix(list(u8), 300), [0xAC, 0x02])
+        assert.deepEqual(prefix(list(u8, { maxLength: 255 }), 200), [200])
+        assert.deepEqual(prefix(list(u8, { maxLength: 300 }), 200), [200, 0])
+    })
+
     test("standalone union (reached as the root type) round-trips both variants", () =>
     {
         const unionType = union({ a: unit, b: u8 })

@@ -65,6 +65,22 @@ describe("delta-leb128 — List<u32>", () =>
         assert.deepEqual(decode(buffer), values)
     })
 
+    test("the count is not limited to one byte, unbounded or not", () =>
+    {
+        const values = Array.from({ length: 300 }, (_, i) => i)
+        assert.deepEqual(encode(values).slice(0, 2), [0xAC, 0x02])
+        assert.deepEqual(decode(encode(values)), values)
+
+        const bounded = list(u32, { maxLength: 1000 })
+        const buffer: number[] = []
+        const type = buildTypeGraph(bounded).root
+        assert.equal(run(buildDeltaLeb128ListCodec(bounded, "encode"), createCodecExtension("encode", { container: { root: values }, key: "root", type }, buffer)).ok, true)
+        assert.deepEqual(buffer.slice(0, 2), [0x2C, 0x01])
+        const out: Record<string, unknown> = {}
+        assert.equal(run(buildDeltaLeb128ListCodec(bounded, "decode"), createCodecExtension("decode", { container: out, key: "root", type }, buffer)).ok, true)
+        assert.deepEqual(out.root, values)
+    })
+
     test("rejects a non-List<Integer> type", () =>
     {
         assert.throws(() => buildDeltaLeb128ListCodec(u32, "encode"), /expected a list type/)

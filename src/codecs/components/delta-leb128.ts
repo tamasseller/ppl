@@ -48,8 +48,8 @@
  * just never wired to grammar syntax; a future addition, not needed here).
  */
 
-import type { IrFragment, Procedure, RtlProgram } from "mog-core"
-import { ir, declareProc, defineProc } from "mog-core"
+import type { IrFragment, RtlProgram } from "mog-core"
+import { ir } from "mog-core"
 import type { SemanticType, ListType, ListPattern, IntegerPattern } from "../../core/index"
 import { concreteKindOf, derefType, SemanticTypeKinds, pList, pInteger } from "../../core/index"
 import type { Direction } from "../engine/codec-extension"
@@ -57,65 +57,24 @@ import { buildCodec } from "../engine/resolver"
 import { codecRule } from "../engine/resolver"
 import type { CodecScope } from "../engine/scope"
 import type { CodecExtInstr } from "../engine/codec-ext-instr"
-
-// ── leb128_encode(value) — §8.3, as an ir` ` fragment ────────────────────
-
-function leb128EncodeBody(): IrFragment
-{
-    return ir`
-        u32 first = 1;
-        u32 byte = 0;
-        while ((value != 0) | first)
-        {
-            first = 0;
-            byte = value & 0x7F;
-            value = value >> 7;
-            if (value != 0) { byte = byte | 0x80; }
-            write(0, 1, byte);
-        }
-        return;
-    `
-}
-
-// ── leb128_decode() — the mirror; not in codec-extension.md, but the only
-//    reasonable inverse of §8.3's encoder ──────────────────────────────
-
-function leb128DecodeBody(): IrFragment
-{
-    return ir`
-        u32 value = 0;
-        u32 shift = 0;
-        u32 first = 1;
-        u32 cont = 0;
-        while (cont | first)
-        {
-            first = 0;
-            u32 byte = 0;
-            byte = read(0, 1);
-            value = ((byte & 0x7F) << shift) | value;
-            shift = shift + 7;
-            cont = (byte & 0x80) != 0;
-        }
-        return value;
-    `
-}
+import { leb128Decode, leb128Encode, readCount, writeCount } from "./leb128"
 
 // ── The list walk — §8.6, adapted to this implementation's explicit-
 //    operand convention (no implicit `o0`/`i0` defaults) ────────────────
 
-function deltaEncodeBody(leb128: Procedure, s: CodecScope): IrFragment
+function deltaEncodeBody(maxLength: number | undefined, s: CodecScope): IrFragment
 {
     // Built once; its `code` runs per element, advancing the cursor.
     const elem = s.slot().enterNext(s.o0)
     return ir`
         u32 left = 0;
         left = count(${s.o0});
-        write(${s.i0}, 1, left);
+        ${writeCount(maxLength, "left")}
         if (left == 0) { return; }
         ${elem.code}
         u32 prev = 0;
         prev = load_val(${elem});
-        ${leb128}((prev << 1) ^ -((prev & 0x80000000) != 0));
+        ${leb128Encode}((prev << 1) ^ -((prev & 0x80000000) != 0));
         left = left - 1;
         u32 cur = 0;
         u32 delta = 0;
@@ -124,33 +83,33 @@ function deltaEncodeBody(leb128: Procedure, s: CodecScope): IrFragment
             ${elem.code}
             cur = load_val(${elem});
             delta = cur - prev;
-            ${leb128}((delta << 1) ^ -((delta & 0x80000000) != 0));
+            ${leb128Encode}((delta << 1) ^ -((delta & 0x80000000) != 0));
             prev = cur;
             left = left - 1;
         }
     `
 }
 
-function deltaDecodeBody(leb128: Procedure, s: CodecScope): IrFragment
+function deltaDecodeBody(maxLength: number | undefined, s: CodecScope): IrFragment
 {
     const elem = s.slot().enterNext(s.o0)
     return ir`
         u32 left = 0;
-        left = read(${s.i0}, 1);
+        ${readCount(maxLength, "left")}
         open_list(${s.o0});
         if (left == 0) { close_list(${s.o0}); return; }
         u32 zz = 0;
         u32 prev = 0;
         u32 delta = 0;
         ${elem.code}
-        zz = ${leb128}();
+        zz = ${leb128Decode}();
         prev = (zz >> 1) ^ -(zz & 1);
         store_val(${elem}, prev);
         left = left - 1;
         while (left != 0)
         {
             ${elem.code}
-            zz = ${leb128}();
+            zz = ${leb128Decode}();
             delta = (zz >> 1) ^ -(zz & 1);
             prev = prev + delta;
             store_val(${elem}, prev);
@@ -164,27 +123,15 @@ function deltaDecodeBody(leb128: Procedure, s: CodecScope): IrFragment
  * `List<Integer>` -> delta+LEB128 — two rules, not one branching on a
  * threaded direction (see binary-rules.ts for why: a resolver run already
  * commits to one direction for its whole walk, so there's nothing for a
- * runtime flag to select between within a single `produce` call). Each
- * mints its own fresh `leb128_encode`/`leb128_decode` helper `Procedure`
- * per `produce()` call — neither rule memoizes the helper across multiple
- * matching fields in the same program, matching the granularity
- * `buildDeltaLeb128ListCodec` already had as a standalone one-shot builder.
+ * runtime flag to select between within a single `produce` call).
  */
 const LIST_OF_INTEGER = pList(pInteger(-Infinity, Infinity))
 
-export const deltaLeb128EncodeRule = codecRule<ListPattern<IntegerPattern>, void>(LIST_OF_INTEGER, (_m, _c, _r, s) =>
-{
-    const leb128 = declareProc(["value"])
-    defineProc(leb128, leb128EncodeBody())
-    return deltaEncodeBody(leb128, s)
-})
+export const deltaLeb128EncodeRule = codecRule<ListPattern<IntegerPattern>, void>(LIST_OF_INTEGER, (match, _c, _r, s) =>
+    deltaEncodeBody(match.maxLength, s))
 
-export const deltaLeb128DecodeRule = codecRule<ListPattern<IntegerPattern>, void>(LIST_OF_INTEGER, (_m, _c, _r, s) =>
-{
-    const leb128 = declareProc([])
-    defineProc(leb128, leb128DecodeBody())
-    return deltaDecodeBody(leb128, s)
-})
+export const deltaLeb128DecodeRule = codecRule<ListPattern<IntegerPattern>, void>(LIST_OF_INTEGER, (match, _c, _r, s) =>
+    deltaDecodeBody(match.maxLength, s))
 
 /** Build the self-contained delta+LEB128 program for a `List<Integer>`,
  *  one direction at a time. `root` must be a list of an integer element
